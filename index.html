@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>鸟群模拟 - Boids Simulation</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #050510;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+    user-select: none;
+    cursor: none;
+  }
+
+  canvas {
+    display: block;
+    position: absolute;
+    top: 0; left: 0;
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
+
+  .ui-overlay {
+    position: absolute;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    z-index: 20;
+    pointer-events: auto;
+    isolation: isolate;
+    background: rgba(10, 10, 30, 0.75);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 16px;
+    padding: 12px 20px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .ui-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ui-group label {
+    color: #8899bb;
+    font-size: 0.75rem;
+    white-space: nowrap;
+    letter-spacing: 0.03em;
+  }
+
+  .ui-group input[type="range"] {
+    width: 70px;
+    accent-color: #6af;
+    height: 4px;
+  }
+
+  .btn {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.15);
+    color: #aaccff;
+    padding: 6px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.75rem;
+    transition: all 0.2s;
+    white-space: nowrap;
+  }
+
+  .btn:hover {
+    background: rgba(100,160,255,0.2);
+    border-color: rgba(100,160,255,0.4);
+  }
+
+  .btn.active {
+    background: rgba(100,160,255,0.3);
+    border-color: rgba(100,160,255,0.6);
+    color: #fff;
+  }
+
+  .hint {
+    position: absolute;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: rgba(200,210,230,0.5);
+    font-size: 0.8rem;
+    letter-spacing: 0.04em;
+    z-index: 10;
+    pointer-events: none;
+    transition: opacity 1s;
+  }
+
+  .count-display {
+    color: #6af;
+    font-size: 0.75rem;
+    font-weight: 600;
+    min-width: 50px;
+    text-align: center;
+  }
+
+  @media (max-width: 600px) {
+    .ui-overlay {
+      gap: 6px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      top: 10px;
+    }
+    .ui-group label {
+      font-size: 0.65rem;
+    }
+    .ui-group input[type="range"] {
+      width: 50px;
+    }
+    .btn {
+      padding: 6px 10px;
+      font-size: 0.7rem;
+    }
+    .hint {
+      bottom: 20px;
+      font-size: 0.7rem;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="ui-overlay" id="ui">
+  <div class="ui-group">
+    <label>分离</label>
+    <input type="range" id="separation" min="0" max="50" value="20" step="1">
+  </div>
+  <div class="ui-group">
+    <label>对齐</label>
+    <input type="range" id="alignment" min="0" max="30" value="15" step="1">
+  </div>
+  <div class="ui-group">
+    <label>聚集</label>
+    <input type="range" id="cohesion" min="0" max="20" value="10" step="1">
+  </div>
+  <button class="btn active" id="btnTrails">轨迹</button>
+  <button class="btn" id="btnAttract">吸引模式</button>
+  <button class="btn" id="btnReset">重置</button>
+  <span class="count-display" id="countDisplay">200 🐦</span>
+</div>
+
+<div class="hint" id="hint">🖱 移动鼠标吸引鸟群 &nbsp;|&nbsp; 按住空格键驱散 &nbsp;|&nbsp; 点击添加新鸟</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+
+  // --- State ---
+  let W, H;
+
+  const BOID_COUNT = 200;
+  const MAX_SPEED = 3.5;
+  const MIN_SPEED = 1.5;
+  const PERCEPTION = 60;
+  const SEPARATION_DIST = 30;
+
+  let boids = [];
+  let mouse = { x: -1000, y: -1000, down: false };
+  let showTrails = true;
+  let attractMode = true;
+  let spaceDown = false;
+
+  // --- Color palette ---
+  const PALETTES = [
+    ['#ff6b8a','#ff8e6b','#ffb86b','#ffe26b'], // warm
+    ['#6bc5ff','#6b9fff','#7b6bff','#b06bff'], // cool
+    ['#6bffb8','#6bffd5','#6be6ff','#6bc5ff'], // mint
+    ['#ff6bc5','#ff6bff','#c56bff','#906bff'], // pink-purple
+  ];
+
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+  }
+
+  // --- Boid ---
+  class Boid {
+    constructor(x, y) {
+      this.x = x ?? Math.random() * W;
+      this.y = y ?? Math.random() * H;
+      this.vx = (Math.random() - 0.5) * 4;
+      this.vy = (Math.random() - 0.5) * 4;
+      this.palette = PALETTES[Math.floor(Math.random() * PALETTES.length)];
+      this.color = this.palette[Math.floor(Math.random() * this.palette.length)];
+      this.size = 4 + Math.random() * 5;
+      this.trail = [];
+      this.maxTrail = 8 + Math.floor(Math.random() * 12);
+      this.phase = Math.random() * Math.PI * 2;
+    }
+
+    update(flock) {
+      const { sep, ali, coh } = this.calcSteering(flock);
+
+      // Apply forces
+      this.vx += sep.x * 0.06 + ali.x * 0.04 + coh.x * 0.03;
+      this.vy += sep.y * 0.06 + ali.y * 0.04 + coh.y * 0.03;
+
+      // Mouse influence
+      const dx = mouse.x - this.x;
+      const dy = mouse.y - this.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 250 && mouse.x > 0 && mouse.y > 0) {
+        const force = (250 - dist) / 250;
+        if (spaceDown) {
+          // Scatter
+          this.vx -= (dx / dist) * force * 2;
+          this.vy -= (dy / dist) * force * 2;
+        } else if (attractMode) {
+          // Attract
+          this.vx += (dx / dist) * force * 0.8;
+          this.vy += (dy / dist) * force * 0.8;
+        }
+      }
+
+      // Edge avoidance (soft)
+      const margin = 80;
+      if (this.x < margin) this.vx += 0.3 * (1 - this.x / margin);
+      if (this.x > W - margin) this.vx -= 0.3 * (1 - (W - this.x) / margin);
+      if (this.y < margin) this.vy += 0.3 * (1 - this.y / margin);
+      if (this.y > H - margin) this.vy -= 0.3 * (1 - (H - this.y) / margin);
+
+      // Speed limiting
+      const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+      if (speed > MAX_SPEED) {
+        this.vx = (this.vx / speed) * MAX_SPEED;
+        this.vy = (this.vy / speed) * MAX_SPEED;
+      }
+      if (speed < MIN_SPEED) {
+        this.vx = (this.vx / speed) * MIN_SPEED;
+        this.vy = (this.vy / speed) * MIN_SPEED;
+      }
+
+      // Move
+      this.x += this.vx;
+      this.y += this.vy;
+
+      // Trail
+      if (showTrails) {
+        this.trail.push({ x: this.x, y: this.y, life: 1 });
+        if (this.trail.length > this.maxTrail) this.trail.shift();
+        for (let t of this.trail) t.life -= 0.06;
+        this.trail = this.trail.filter(t => t.life > 0);
+      } else {
+        this.trail = [];
+      }
+
+      // Wrap
+      if (this.x < -20) this.x = W + 20;
+      if (this.x > W + 20) this.x = -20;
+      if (this.y < -20) this.y = H + 20;
+      if (this.y > H + 20) this.y = -20;
+    }
+
+    calcSteering(flock) {
+      let sep = { x: 0, y: 0 };
+      let ali = { x: 0, y: 0 };
+      let coh = { x: 0, y: 0 };
+      let sepCount = 0, aliCount = 0, cohCount = 0;
+
+      for (let other of flock) {
+        if (other === this) continue;
+        const dx = this.x - other.x;
+        const dy = this.y - other.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+
+        if (dist < SEPARATION_DIST && dist > 0) {
+          sep.x += dx / dist;
+          sep.y += dy / dist;
+          sepCount++;
+        }
+
+        if (dist < PERCEPTION && dist > 0) {
+          ali.x += other.vx;
+          ali.y += other.vy;
+          aliCount++;
+
+          coh.x += other.x;
+          coh.y += other.y;
+          cohCount++;
+        }
+      }
+
+      if (sepCount > 0) { sep.x /= sepCount; sep.y /= sepCount; }
+      if (aliCount > 0) { ali.x /= aliCount; ali.y /= aliCount; }
+      if (cohCount > 0) {
+        coh.x = coh.x / cohCount - this.x;
+        coh.y = coh.y / cohCount - this.y;
+        const cdist = Math.sqrt(coh.x * coh.x + coh.y * coh.y);
+        if (cdist > 0) { coh.x /= cdist; coh.y /= cdist; }
+      }
+
+      return { sep, ali, coh };
+    }
+
+    draw(ctx) {
+      // Trail
+      if (this.trail.length > 1) {
+        ctx.beginPath();
+        ctx.moveTo(this.trail[0].x, this.trail[0].y);
+        for (let i = 1; i < this.trail.length; i++) {
+          ctx.lineTo(this.trail[i].x, this.trail[i].y);
+        }
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = this.size * 0.6;
+        ctx.lineCap = 'round';
+        ctx.globalAlpha = 0.3;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      // Body
+      const angle = Math.atan2(this.vy, this.vx);
+      const s = this.size;
+
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(angle);
+
+      // Glow
+      const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, s * 2);
+      glow.addColorStop(0, this.color);
+      glow.addColorStop(1, 'transparent');
+      ctx.fillStyle = glow;
+      ctx.globalAlpha = 0.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Triangle body
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.moveTo(s * 1.5, 0);
+      ctx.lineTo(-s * 1.2, -s * 0.7);
+      ctx.lineTo(-s * 0.6, 0);
+      ctx.lineTo(-s * 1.2, s * 0.7);
+      ctx.closePath();
+      ctx.fill();
+
+      // Eye dot
+      ctx.fillStyle = '#fff';
+      ctx.globalAlpha = 0.8;
+      ctx.beginPath();
+      ctx.arc(s * 0.6, 0, s * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      ctx.restore();
+    }
+  }
+
+  // --- Initialize ---
+  function initBoids() {
+    boids = [];
+    for (let i = 0; i < BOID_COUNT; i++) {
+      boids.push(new Boid());
+    }
+  }
+
+  // --- Spatial hash for performance ---
+  const CELL = PERCEPTION;
+  function buildGrid() {
+    const grid = new Map();
+    for (let b of boids) {
+      const cx = Math.floor(b.x / CELL);
+      const cy = Math.floor(b.y / CELL);
+      const key = `${cx},${cy}`;
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(b);
+    }
+    return grid;
+  }
+
+  function getNearby(boid, grid) {
+    const cx = Math.floor(boid.x / CELL);
+    const cy = Math.floor(boid.y / CELL);
+    const nearby = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const key = `${cx + dx},${cy + dy}`;
+        if (grid.has(key)) nearby.push(...grid.get(key));
+      }
+    }
+    return nearby;
+  }
+
+  // --- Particle effects ---
+  let particles = [];
+
+  function spawnParticles(x, y, color, count = 6) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1 + Math.random() * 2;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 1,
+        color,
+        size: 2 + Math.random() * 3,
+      });
+    }
+  }
+
+  function updateParticles() {
+    for (let p of particles) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life -= 0.03;
+    }
+    particles = particles.filter(p => p.life > 0);
+  }
+
+  function drawParticles(ctx) {
+    for (let p of particles) {
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = p.life * 0.6;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // --- Mouse cursor ---
+  function drawCursor(ctx) {
+    if (mouse.x < 0) return;
+    const pulse = Math.sin(Date.now() * 0.005) * 0.3 + 0.7;
+    const radius = spaceDown ? 40 : 25;
+    const color = spaceDown ? '#ff4466' : '#88ccff';
+
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, radius * pulse, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.4 * pulse;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.8;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  // --- Main loop ---
+  let lastFrame = 0;
+  let frameAccum = 0;
+
+  function animate(timestamp) {
+    const dt = Math.min((timestamp - lastFrame) / 16.67, 3); // normalize to ~60fps
+    lastFrame = timestamp;
+
+    // Update in sub-steps if dt is large
+    const steps = Math.ceil(dt);
+    const subDt = dt / steps;
+
+    for (let s = 0; s < steps; s++) {
+      const grid = buildGrid();
+      for (let b of boids) {
+        const nearby = getNearby(b, grid);
+        b.update(nearby);
+      }
+      updateParticles();
+    }
+
+    // Draw
+    ctx.clearRect(0, 0, W, H);
+
+    // Background gradient
+    const bg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W, H) * 0.7);
+    bg.addColorStop(0, '#0a0a24');
+    bg.addColorStop(1, '#020208');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Draw boids (sorted by y for pseudo-depth)
+    const sorted = [...boids].sort((a, b) => a.y - b.y);
+    for (let b of sorted) b.draw(ctx);
+
+    drawParticles(ctx);
+    drawCursor(ctx);
+
+    // Mouse attract particles
+    frameAccum++;
+    if (frameAccum % 4 === 0 && mouse.x > 0 && boids.length > 0) {
+      const nearBoid = boids[Math.floor(Math.random() * Math.min(20, boids.length))];
+      if (nearBoid) {
+        const dx = mouse.x - nearBoid.x;
+        const dy = mouse.y - nearBoid.y;
+        if (Math.sqrt(dx*dx+dy*dy) < 120) {
+          spawnParticles(mouse.x, mouse.y, spaceDown ? '#ff6688' : '#88bbff', 1);
+        }
+      }
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  // --- Events ---
+  window.addEventListener('resize', resize);
+
+  // 鼠标事件（桌面端）
+  canvas.addEventListener('mousemove', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    mouse.x = -1000;
+    mouse.y = -1000;
+  });
+
+  // 触屏事件（手机端）——手指位置当作"鼠标"
+  canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    if (e.touches.length > 0) {
+      mouse.x = e.touches[0].clientX;
+      mouse.y = e.touches[0].clientY;
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('touchend', () => {
+    mouse.x = -1000;
+    mouse.y = -1000;
+  });
+
+  function addBoidsAt(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    for (let i = 0; i < 3; i++) {
+      const b = new Boid(x + (Math.random()-0.5)*30, y + (Math.random()-0.5)*30);
+      boids.push(b);
+    }
+    spawnParticles(x, y, '#fff', 15);
+    updateCount();
+  }
+
+  canvas.addEventListener('click', (e) => {
+    addBoidsAt(e.clientX, e.clientY);
+  });
+
+  // 手机端双击添加鸟
+  canvas.addEventListener('touchstart', (e) => {
+    // 不在这里处理，留给 touchend 判断是否为点击（非滑动）
+  });
+  let touchStartTime = 0;
+  canvas.addEventListener('touchstart', () => { touchStartTime = Date.now(); });
+  canvas.addEventListener('touchend', (e) => {
+    // 短触当作点击（< 300ms）
+    if (Date.now() - touchStartTime < 300 && e.changedTouches.length > 0) {
+      const t = e.changedTouches[0];
+      addBoidsAt(t.clientX, t.clientY);
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      spaceDown = true;
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') {
+      spaceDown = false;
+    }
+  });
+
+  document.getElementById('btnTrails').addEventListener('click', function() {
+    showTrails = !showTrails;
+    this.classList.toggle('active', showTrails);
+    if (!showTrails) {
+      for (let b of boids) b.trail = [];
+    }
+  });
+
+  document.getElementById('btnAttract').addEventListener('click', function() {
+    attractMode = !attractMode;
+    this.textContent = attractMode ? '吸引模式' : '跟随模式';
+    this.classList.toggle('active', attractMode);
+  });
+
+  document.getElementById('btnReset').addEventListener('click', () => {
+    initBoids();
+    particles = [];
+    updateCount();
+  });
+
+  function updateCount() {
+    document.getElementById('countDisplay').textContent = `${boids.length} 🐦`;
+    if (boids.length > 500) {
+      document.getElementById('countDisplay').style.color = '#ff8';
+    } else {
+      document.getElementById('countDisplay').style.color = '#6af';
+    }
+  }
+
+  // Fade hint after a while
+  setTimeout(() => {
+    const hint = document.getElementById('hint');
+    hint.style.opacity = '0';
+    setTimeout(() => hint.remove(), 1000);
+  }, 15000);
+
+  // --- Start ---
+  resize();
+  initBoids();
+  updateCount();
+  requestAnimationFrame(animate);
+</script>
+</body>
+</html>
